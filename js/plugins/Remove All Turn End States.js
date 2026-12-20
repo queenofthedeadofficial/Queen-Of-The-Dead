@@ -1,12 +1,15 @@
+
 /*:
- * @plugindesc Force removes end-of-turn states from all existing actors, regardless of party status.
+ * @plugindesc Force removes expired end-of-turn states from actors
+ * outside the active party.
  * @author Andrew
  *
  * @help
- * Removes all states from all Game_Actor objects that are configured
- * with Auto Removal Timing: End of Turn.
+ * Processes end-of-turn state expiration for all actors,
+ * including actors not currently in the party.
  *
- * Works on actors not currently in the party.
+ * Active battle members are excluded because RPG Maker MV
+ * already processes their turn-end state removal normally.
  */
 
 (function() {
@@ -21,8 +24,9 @@
 
     };
 
-
     function forceRemoveGlobalTurnStates() {
+
+        var activeMembers = $gameParty.battleMembers();
 
         for (var i = 1; i < $gameActors._data.length; i++) {
 
@@ -30,20 +34,20 @@
 
             if (!actor) continue;
 
+            // Active battle members are already processed normally.
+            if (activeMembers.indexOf(actor) >= 0) continue;
+
             var states = actor.states().slice();
 
             states.forEach(function(state) {
 
                 if (!state) return;
 
-                // Auto removal timing:
-                // 0 = None
-                // 1 = Battle End
-                // 2 = Turn End
-                if (state.autoRemovalTiming === 2) {
+                if (state.autoRemovalTiming !== 2) return;
 
+                // Only remove states whose duration has expired.
+                if (actor.isStateExpired(state.id)) {
                     actor.removeState(state.id);
-
                 }
 
             });

@@ -3,7 +3,7 @@
 //=============================================================================
 
 /*:
- * @plugindesc v1.07 Draws pictures from img/pictures inline in message boxes using {PictureName} or [PictureName] tags.
+ * @plugindesc v1.08 Draws pictures from img/pictures inline in message boxes and enemy-scan state descriptions using {PictureName} or [PictureName] tags.
  * @author Andrew
  *
  * @param Extension
@@ -39,9 +39,16 @@
  * @desc Optional. Comma-separated picture names (no extension). If filled in, ONLY these names become pictures and the folder check is skipped.
  * @default
  *
+ * @param Enemy Scan Descriptions
+ * @type boolean
+ * @on Yes
+ * @off No
+ * @desc Also draw {Name} pictures in the state descriptions shown on the enemy scan (Enemy status) page?
+ * @default true
+ *
  * @help
  * ============================================================================
- * Andrew_TextBoxPictures v1.07
+ * Andrew_TextBoxPictures v1.08
  * ============================================================================
  * Put a picture name in curly braces {Name} (or square brackets [Name])
  * inside any Show Text message and the matching image from img/pictures is
@@ -69,7 +76,12 @@
  * - Escape codes such as \C[2], \I[5], \V[1] are not affected.
  *
  * Notes
- * - Applies to the message window (Show Text) only.
+ * - Applies to the message window (Show Text) and, with the Enemy Scan
+ *   Descriptions parameter on, to the state descriptions shown in the help
+ *   window while the enemy scan (ADRI_InBattleEnemyStatus) page is open.
+ *   Put {Name} in an enemy-visible state's description in the database (or
+ *   its YEP help description) and the picture is drawn there. Party member
+ *   state lists and every other help window are not affected.
  * - Pictures are loaded when a message starts; the message waits a moment if a
  *   picture is not loaded yet.
  * - With word-wrap plugins, a picture that has never been shown before is
@@ -88,6 +100,8 @@
  *         (e.g. Global Text Centering) can measure a picture's width.
  * v1.07 - Removed all jpg/jpeg support. Extension now defaults to png and the
  *         Fallback Extension parameter is gone.
+ * v1.08 - {Name} pictures now also draw in state descriptions on the enemy
+ *         scan page (new Enemy Scan Descriptions parameter, default on).
  *
  * Troubleshooting
  * Press F8 in a playtest to open the console, then run:
@@ -99,7 +113,7 @@
 
 var Andrew = Andrew || {};
 Andrew.TextPic = Andrew.TextPic || {};
-Andrew.TextPic.version = '1.07';
+Andrew.TextPic.version = '1.08';
 
 (function() {
     'use strict';
@@ -129,6 +143,7 @@ Andrew.TextPic.version = '1.07';
         padY:        num('Vertical Padding', 2),
         spacing:     num('Spacing', 2),
         upscale:     String(params['Allow Upscale']).toLowerCase() === 'true',
+        scanDesc:    String(params['Enemy Scan Descriptions']).toLowerCase() !== 'false',
         list:        str('Picture List', '').split(',')
                          .map(function(s) { return s.trim(); })
                          .filter(function(s) { return s.length > 0; })
@@ -237,8 +252,20 @@ Andrew.TextPic.version = '1.07';
             Andrew.TextPic.log('[' + name + '] converted to a picture tag (.' + ext + ')');
             var bitmap = Andrew.TextPic.loadBitmap(name, ext);
             if (win) {
-                win._andrewPicPending = win._andrewPicPending || [];
-                win._andrewPicPending.push(bitmap);
+                if (win instanceof Window_Message) {
+                    win._andrewPicPending = win._andrewPicPending || [];
+                    win._andrewPicPending.push(bitmap);
+                } else if (!bitmap.isReady() && !(bitmap.isError && bitmap.isError())) {
+                    // Help windows don't wait for pictures, so redraw once it has loaded
+                    win._andrewPicListening = win._andrewPicListening || {};
+                    if (!win._andrewPicListening[name]) {
+                        win._andrewPicListening[name] = true;
+                        bitmap.addLoadListener(function() {
+                            win._andrewPicListening[name] = false;
+                            if (win.visible && win.refresh) win.refresh();
+                        });
+                    }
+                }
             }
             return '\x1bANDREWPIC[' + name + ']';
         });
@@ -247,13 +274,27 @@ Andrew.TextPic.version = '1.07';
     //-------------------------------------------------------------------------
     // Window_Base: convert tags (message windows only) and draw them
     //-------------------------------------------------------------------------
+    // True while this is the battle help window and the enemy scan page
+    // (ADRI_InBattleEnemyStatus) is open, i.e. it is showing an enemy's
+    // state description.
+    Andrew.TextPic.isEnemyScanHelp = function(win) {
+        if (!cfg.scanDesc || !(win instanceof Window_Help)) return false;
+        var scene = SceneManager._scene;
+        if (!scene || scene._helpWindow !== win) return false;
+        var list = scene._inBattleEnemyStateList;
+        var status = scene._inBattleEnemyStatusWindow;
+        if (!list || !list.visible) return false;
+        if (status && !status.visible) return false;
+        return true;
+    };
+
     var _Window_Base_convertEscapeCharacters = Window_Base.prototype.convertEscapeCharacters;
     Window_Base.prototype.convertEscapeCharacters = function(text) {
         var isMsg = this instanceof Window_Message;
         if (isMsg) Andrew.TextPic.log('convert input:', JSON.stringify(text));
         text = _Window_Base_convertEscapeCharacters.call(this, text);
         if (isMsg) Andrew.TextPic.log('after core convert:', JSON.stringify(text));
-        if (isMsg) {
+        if (isMsg || Andrew.TextPic.isEnemyScanHelp(this)) {
             text = Andrew.TextPic.convertTags(text, this);
         }
         return text;

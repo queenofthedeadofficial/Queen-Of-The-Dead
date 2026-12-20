@@ -1,10 +1,12 @@
 /*:
  * @plugindesc Re-check actor input after <Instant Cast> resolves.
- * Skips dead battlers (State ID 1). Does not interfere with manual turn skipping.
+ * Skips dead battlers (State ID 1) and battlers with a "Cannot Move" state.
+ * Does not interfere with manual turn skipping.
  */
 (function() {
     'use strict';
     const DEATH_STATE_ID = 1;
+    const CANNOT_MOVE_RESTRICTION = 4; // Database > States > Restriction: "Cannot Move"
 
     function isInstantCast(action) {
         if (!action || !action.item()) return false;
@@ -16,10 +18,22 @@
         return actor && actor.isStateAffected(DEATH_STATE_ID);
     }
 
+    function cannotMove(actor) {
+        if (!actor) return false;
+        return actor.states().some(function(state) {
+            return state && state.restriction === CANNOT_MOVE_RESTRICTION;
+        });
+    }
+
+    // Actors who should never be given the cursor/command window
+    function shouldSkipActor(actor) {
+        return isDead(actor) || cannotMove(actor);
+    }
+
     function actorHasValidAction(actor) {
         if (!actor) return false;
-        // Dead actors should never require input
-        if (isDead(actor)) return true;
+        // Dead / immobilized actors should never require input
+        if (shouldSkipActor(actor)) return true;
         const action = actor.currentAction();
         return action && action.item();
     }
@@ -28,7 +42,7 @@
         const members = $gameParty.battleMembers();
         for (let i = 0; i < members.length; i++) {
             const actor = members[i];
-            if (isDead(actor)) continue;
+            if (shouldSkipActor(actor)) continue;
             if (!actorHasValidAction(actor)) {
                 return i;
             }
@@ -39,7 +53,7 @@
     function forceActorInput(index) {
         const actor = $gameParty.battleMembers()[index];
         if (!actor) return;
-        if (isDead(actor)) return;
+        if (shouldSkipActor(actor)) return;
 
         const scene = SceneManager._scene;
 
@@ -81,13 +95,3 @@
     //--------------------------------------------------------------------------
     const _endAction = BattleManager.endAction;
     BattleManager.endAction = function() {
-        const subject = this._subject;
-        const action = subject ? subject.currentAction() : null;
-        _endAction.call(this);
-        if (!isInstantCast(action)) return;
-        const index = findFirstActorNeedingInput();
-        if (index >= 0) {
-            forceActorInput(index);
-        }
-    };
-})();

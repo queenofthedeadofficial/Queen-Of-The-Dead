@@ -3,11 +3,13 @@
 //=============================================================================
 
 /*:
- * @plugindesc Allows queuing skills without MP in battle; displays message and skips turn on insufficient MP.
+ * @plugindesc v1.2.0 Allows queuing skills without MP in battle; displays message and skips turn on insufficient MP.
  * @author Andrew
  *
  * @help
  * In BATTLE: Skills without <Instant Cast> can be selected even with insufficient MP.
+ * Selecting one opens a confirmation box. Yes selects the skill as usual. No (or
+ * Cancel) returns to the skill list with the cursor on that skill.
  * At execution: If the actor has enough MP, the skill executes normally. If not, a message
  * displays ("X tried to use Y!" / "But X didn't have enough mana!") and the actor's turn
  * is skipped. <Instant Cast> skills behave normally and are unaffected.
@@ -15,7 +17,8 @@
  * Out of BATTLE: Normal RPGMV cost enforcement applies. Skills require sufficient
  * MP, TP, and HP to be selectable.
  *
- * Placement: Load AFTER YEP_SkillCore and other skill-modifying plugins.
+ * Placement: Load AFTER YEP_SkillCore, YEP_BattleEngineCore, YEP_InstantCast
+ * and other plugins that change skills or skill selection.
  */
 
 (function() {
@@ -81,6 +84,127 @@
     };
 
     // ============================================================
+    // Shared test, so the prompt and the enforcement always agree
+    // ============================================================
+    function isInstantSkill(skill) {
+        return /<\s*Instant\s*Cast\s*>/i.test(skill.note || "");
+    }
+
+    function lacksMana(battler, skill) {
+        return !isInstantSkill(skill) && battler.mp < battler.skillMpCost(skill);
+    }
+
+    // ============================================================
+    // CONFIRMATION WINDOWS
+    // ============================================================
+    function Window_ManaWarning() {
+        this.initialize.apply(this, arguments);
+    }
+
+    Window_ManaWarning.prototype = Object.create(Window_Base.prototype);
+    Window_ManaWarning.prototype.constructor = Window_ManaWarning;
+
+    // Bottom message box, 20 pixels taller than standard
+    Window_ManaWarning.prototype.initialize = function() {
+        var height = this.fittingHeight(4) + 20;
+        Window_Base.prototype.initialize.call(this, 0, Graphics.boxHeight - height,
+            Graphics.boxWidth, height);
+        this.hide();
+    };
+
+    Window_ManaWarning.prototype.setup = function(actor, skill) {
+        var width = this.contentsWidth();
+        var y = Math.floor((this.contentsHeight() - this.lineHeight() * 2) / 2);
+        this.contents.clear();
+        this.drawText(actor.name() + ' currently does not have enough mana for ' +
+            skill.name + '.', 0, y, width, 'center');
+        this.drawText('Cast ' + skill.name + ' anyways?', 0,
+            y + this.lineHeight(), width, 'center');
+    };
+
+    function Window_ManaChoice() {
+        this.initialize.apply(this, arguments);
+    }
+
+    Window_ManaChoice.prototype = Object.create(Window_Command.prototype);
+    Window_ManaChoice.prototype.constructor = Window_ManaChoice;
+
+    Window_ManaChoice.prototype.initialize = function() {
+        Window_Command.prototype.initialize.call(this, 0, 0);
+        this.x = Graphics.boxWidth - this.width;
+        this.hide();
+        this.deactivate();
+    };
+
+    Window_ManaChoice.prototype.windowWidth = function() {
+        return 160;
+    };
+
+    Window_ManaChoice.prototype.makeCommandList = function() {
+        this.addCommand('Yes', 'ok');
+        this.addCommand('No', 'cancel');
+    };
+
+    // "No" behaves exactly like pressing Cancel
+    Window_ManaChoice.prototype.callOkHandler = function() {
+        this.callHandler(this.currentSymbol());
+    };
+
+    // ============================================================
+    // BATTLE SCENE HOOKS
+    // ============================================================
+    var _Scene_Battle_createAllWindows = Scene_Battle.prototype.createAllWindows;
+    Scene_Battle.prototype.createAllWindows = function() {
+        _Scene_Battle_createAllWindows.call(this);
+        this._manaWarningWindow = new Window_ManaWarning();
+        this._manaChoiceWindow = new Window_ManaChoice();
+        this._manaChoiceWindow.y = this._manaWarningWindow.y - this._manaChoiceWindow.height;
+        this._manaChoiceWindow.setHandler('ok', this.onManaChoiceYes.bind(this));
+        this._manaChoiceWindow.setHandler('cancel', this.onManaChoiceNo.bind(this));
+    };
+
+    // Keeps battle input paused while the choice box is open
+    var _Scene_Battle_isAnyInputWindowActive = Scene_Battle.prototype.isAnyInputWindowActive;
+    Scene_Battle.prototype.isAnyInputWindowActive = function() {
+        if (this._manaChoiceWindow && this._manaChoiceWindow.active) return true;
+        return _Scene_Battle_isAnyInputWindowActive.call(this);
+    };
+
+    var _Scene_Battle_onSkillOk = Scene_Battle.prototype.onSkillOk;
+    Scene_Battle.prototype.onSkillOk = function() {
+        var actor = BattleManager.actor();
+        var skill = this._skillWindow.item();
+        if (actor && skill && lacksMana(actor, skill)) {
+            this._manaWarningWindow.setup(actor, skill);
+            // Re-adding moves the boxes above any scene-level overlays
+            this.addChild(this._manaWarningWindow);
+            this.addChild(this._manaChoiceWindow);
+            this._manaWarningWindow.show();
+            this._manaChoiceWindow.select(0);
+            this._manaChoiceWindow.show();
+            this._manaChoiceWindow.activate();
+        } else {
+            _Scene_Battle_onSkillOk.call(this);
+        }
+    };
+
+    Scene_Battle.prototype.closeManaWindows = function() {
+        this._manaWarningWindow.hide();
+        this._manaChoiceWindow.hide();
+        this._manaChoiceWindow.deactivate();
+    };
+
+    Scene_Battle.prototype.onManaChoiceYes = function() {
+        this.closeManaWindows();
+        _Scene_Battle_onSkillOk.call(this);
+    };
+
+    Scene_Battle.prototype.onManaChoiceNo = function() {
+        this.closeManaWindows();
+        this._skillWindow.activate(); // cursor is still on the same skill
+    };
+
+    // ============================================================
     // ENFORCEMENT: Add state 93 if MP insufficient to prevent action
     // ============================================================
     var _BattleManager_startAction = BattleManager.startAction;
@@ -91,9 +215,7 @@
             
             // Check if skill lacks MP before action starts
             if (action.isSkill() && item) {
-                var isInstantCast = /<\s*Instant\s*Cast\s*>/i.test(item.note || "");
-                
-                if (!isInstantCast && this._subject.mp < item.mpCost) {
+                if (lacksMana(this._subject, item)) {
                     // Add to battle log
                     BattleManager._logWindow.addText(this._subject.name() + ' tried to use ' + item.name + '!');
                     BattleManager._logWindow.addText('But ' + this._subject.name() + ' didn\'t have enough mana!');
